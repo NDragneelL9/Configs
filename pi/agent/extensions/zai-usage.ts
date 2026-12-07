@@ -222,7 +222,18 @@ export default function (pi: ExtensionAPI) {
 	let tickTimer: ReturnType<typeof setInterval> | undefined;
 	let lastStatusText: string | undefined;
 
+	// A replaced/reloaded session leaves captured ctxs stale; pi throws on
+	// their use. A status line is not worth a crash — swallow and let the next
+	// session_start re-arm the timers with a fresh ctx.
 	function renderStatus(ctx: ExtensionContext, force = false) {
+		try {
+			renderStatusInner(ctx, force);
+		} catch {
+			// stale ctx — ignore
+		}
+	}
+
+	function renderStatusInner(ctx: ExtensionContext, force = false) {
 		if (!ctx.hasUI) return;
 		const theme = ctx.ui.theme;
 		let text: string;
@@ -353,12 +364,13 @@ export default function (pi: ExtensionAPI) {
 		if (tickTimer) clearInterval(tickTimer);
 		// Re-render the countdown from the cached resetAt — no API calls.
 		tickTimer = setInterval(() => renderStatus(ctx), RENDER_TICK_MS);
-		void refresh(ctx);
+		void refresh(ctx).catch(() => {});
 	});
 
 	// Quota changed after a run; refresh, but not more often than SETTLED_REFRESH_MS.
 	pi.on("agent_settled", async (_event, ctx) => {
-		if (Date.now() - lastAttemptAt >= SETTLED_REFRESH_MS) void refresh(ctx);
+		if (Date.now() - lastAttemptAt >= SETTLED_REFRESH_MS)
+			void refresh(ctx).catch(() => {});
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

@@ -35,7 +35,9 @@ Bash hands every command to Windows programs through MSYS2, which rewrites backs
 
 ## Git worktrees
 
-- A fresh worktree has no `node_modules`: run the project's install (`npm ci`) inside it before any script, or they die with `ERR_MODULE_NOT_FOUND`.
+- A hand-created worktree (`git worktree add`) has no `node_modules`: run the project's install (`npm ci`) inside it before any script, or they die with `ERR_MODULE_NOT_FOUND`.
+- A pi-subagents worktree (`worktree: true`; path contains `pi-worktree-`) ships with `node_modules` as a junction onto the main checkout's: skip the install, and if the main checkout itself needs `npm ci`, the parent or the user runs it there. An install inside the worktree follows the junction and guts the main checkout's `node_modules` before dying with EPERM (precedent: 2026-11-30, grimerka-web IDP-7878 — 36 packages left, no `.bin`).
+- An isolated copy in such a worktree: remove the junction first (`rmdir node_modules` — drops the link only; `rm -rf node_modules` follows it into the main checkout), then `npm ci` in the worktree.
 - Remove a worktree from the main checkout, never from inside it. A pi session, dev server, or MCP process running in the worktree locks the directory, and one session cannot stop someone else's pi session — ask the user to close it first, then run `git worktree remove` from the main checkout.
 
 ## Confluence (internal docs)

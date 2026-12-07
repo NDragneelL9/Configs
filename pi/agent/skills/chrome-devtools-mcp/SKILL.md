@@ -9,7 +9,22 @@ description: >-
 
 # chrome-devtools-mcp: контракт API
 
-Сервер доступен **только из codemode** (namespace `mcp__chrome_devtools__*`). Цель памятки — не переоткрывать API заново каждый раз.
+Сервер доступен **только из codemode** (namespace `mcp__chrome_devtools__*`) и по умолчанию **выключен** — любую работу с Chrome начинай с шага 0. Цель памятки — не переоткрывать API заново каждый раз.
+
+## Шаг 0. MCP-сервер включён
+
+Сервер `chrome-devtools` стоит выключенным (`"enabled": false` в `~/.pi/agent/mcp.json`): его запуск поднимает npx и ~600 файлов npm на каждом старте pi, поэтому он поднимается по требованию. Включение и выключение — только пользователь через `/mcp`.
+
+1. Проверь в codemode, что сервер включён:
+
+```js
+const found = await searchTools("pages", { namespace: "mcp__chrome_devtools", limit: 10 });
+```
+
+- Инструменты нашлись (`list_pages`, `navigate_page`, …) → продолжай работу.
+- Пусто → попроси пользователя «включи MCP-сервер: набери `/mcp`, выбери chrome-devtools → Enable». Жди подтверждения, проверь снова — не продолжай, пока проверка не пройдена. Если после Enable снова пусто — `/mcp` → chrome-devtools → Reconnect: первое подключение поднимает npx, это несколько секунд.
+
+Пока сервер включён, pi поднимает его на каждом старте — после работы с Chrome можно предложить пользователю выключить (`/mcp` → chrome-devtools → Disable). Файл `~/.pi/agent/mcp.json` сам не правь.
 
 ## Разрешение пользователя (обязательное)
 
@@ -66,4 +81,4 @@ const reqs = await tools.mcp__chrome_devtools__list_network_requests({ pageId: 1
 
 ## Сервер не поднимается
 
-`MCP connection closed … npm error 404` — npx тянул пакет из корпоративного Artifactory; в `~/.pi/agent/mcp.json` уже прописан override `npm_config_registry: https://registry.npmjs.org/`. Если снова 404 — проверь этот override, до Chrome дело даже не доходит.
+Сначала проверь, что сервер вообще включён (шаг 0). `MCP connection closed … npm error 404` — npx тянул пакет из корпоративного Artifactory; в `~/.pi/agent/mcp.json` уже прописан override `npm_config_registry: https://registry.npmjs.org/`. Если снова 404 — проверь этот override, до Chrome дело даже не доходит.
