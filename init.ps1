@@ -97,3 +97,6 @@ if ($LASTEXITCODE -ne 0) { throw "pi/restore.sh завершился с кодо
 "3. confluence-docs: зависимости скилла (node) — `npm ci` в `~/.pi/agent/skills/confluence-docs/scripts/`;"
 "   шаг check в SKILL.md подскажет план установки."
 "4. bashrc_profile — для Linux-машин, на Windows не используется."
+"5. Утренний автостарт ПК (RTC + Morning apps) — опционально, не на каждой машине:"
+"   pwsh -ExecutionPolicy Bypass -File pc-autostart/setup.ps1, затем ручные шаги из"
+"   pc-autostart/README.md (BIOS Platform Power, netplwiz)."
