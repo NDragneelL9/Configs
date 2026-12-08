@@ -1,6 +1,6 @@
 # Раскатка утреннего автостарта ПК на новой машине (Windows).
 # Копирует morning.bat в C:\Scripts, регистрирует задачу "Morning apps"
-# (триггер: вход в систему, задержка 30 с) и ставит сон по простою на AC 30 мин.
+# (триггер: вход в систему, задержка 30 с) и выключает сон по простою (AC/DC = 0).
 # Идемпотентный: установленное пропускается; дрейф morning.bat — WARN:
 # живая версия на машине главнее (забрать дрейф: bash sync.sh) или -Force.
 # НЕ автоматизирует (машинно-зависимое/ручное): BIOS Platform Power,
@@ -56,19 +56,22 @@ if ($existing) {
   "registered: задача `"$taskName`" (триггер: вход, задержка 30 с)"
 }
 
-# --- 3. Сон по простою на AC: 30 мин (критерий «никто не пришёл — ПК уснул,
-# будится клавишей»; DC-значение на десктопе не важно; 0 = никогда) ---
+# --- 3. Сон по простою: выключен совсем (AC и DC = 0). Решение 2026-12-08:
+# без присутствия ПК висит на заблокированном экране. Промежуточный вариант
+# «AC 30 мин» (2026-12-07) не взлетел: Chrome с чат-вкладкой держал power
+# requests и блокировал S3. 0 = никогда. ---
 $q = (powercfg /q SCHEME_CURRENT SUB_SLEEP STANDBYIDLE | Out-String)
 if ($q -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') {
   $acSleep = [Convert]::ToInt64($Matches[1], 16)
-  if ($acSleep -eq 1800) {
-    "skip: сон по простою на AC уже 30 мин"
+  if ($acSleep -eq 0) {
+    "skip: сон по простою уже выключен (0)"
   } else {
-    powercfg /change standby-timeout-ac 30
-    "sleep AC: $acSleep с -> 1800 с (30 мин)"
+    powercfg /change standby-timeout-ac 0
+    powercfg /change standby-timeout-dc 0
+    "sleep: $acSleep с -> никогда (AC+DC)"
   }
 } else {
-  "WARN: не смог прочитать STANDBYIDLE — поставь сон по простою на AC руками: powercfg /change standby-timeout-ac 30"
+  "WARN: не смог прочитать STANDBYIDLE — выключи сон по простою руками: powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0"
 }
 
 ""
