@@ -1,0 +1,60 @@
+{
+  "dungeon": "murder-row",
+  "encounterId": 12813,
+  "bracket": 23,
+  "partition": 1,
+  "seasonZoneIds": [55],
+  "comp": [
+    ["Druid", "Guardian"],
+    ["Paladin", "Holy"],
+    ["Shaman", "Elemental"],
+    ["Warrior", "Arms"],
+    ["Rogue", "Subtlety"]
+  ],
+  "compIcons": ["Druid-Guardian", "Paladin-Holy", "Shaman-Elemental", "Warrior-Arms", "Rogue-Subtlety"],
+  "pool": "recent",
+  "n": 20,
+  "ilvlCorridor": null,
+  "userCharId": 111880854,
+  "userRuns": 5,
+  "bosses": [
+    { "tag": "B1", "names": ["Kystia Manaheart"], "label": "Босс1 — Kystia" },
+    { "tag": "B2", "names": ["Zaen Bladesorrow"], "label": "Босс2 — Zaen" },
+    { "tag": "B3", "names": ["Xathuux the Annihilator"], "label": "Босс3 — Xathuux" },
+    { "tag": "B4", "names": ["Lithiel Cinderfury"], "label": "Финал — Lithiel" }
+  ],
+  "buttons": {
+    "asc": { "ids": [114050], "label": "Ascendance", "spec": "Elemental Shaman", "cd": 180000 },
+    "ava": { "ids": [107574], "label": "Avatar", "spec": "Arms Warrior", "cd": 90000 },
+    "sb":  { "ids": [121471, 279043], "label": "Shadow Blades", "spec": "Subtlety Rogue", "cd": 90000 },
+    "inc": { "ids": [102558], "label": "Incarnation", "spec": "Guardian Druid", "cd": 150000 },
+    "aw":  { "ids": [31884], "label": "Avenging Wrath", "spec": "Holy Paladin", "cd": 120000 }
+  },
+  "bloodlust": { "ids": [32182, 2825], "label": "БЛ", "cd": 600000 },
+  "defs": {
+    "si":   { "ids": [61336], "label": "Survival Instincts", "spec": "Guardian Druid", "kind": "personal", "cd": 120000 },
+    "bark": { "ids": [22812], "label": "Barkskin", "spec": "Guardian Druid", "kind": "personal", "cd": 60000 },
+    "shift":{ "ids": [108271], "label": "Astral Shift", "spec": "Elemental Shaman", "kind": "personal", "cd": 90000 },
+    "ee":   { "ids": [198103], "label": "Earth Elemental", "spec": "Elemental Shaman", "kind": "personal-big", "cd": 300000 },
+    "dbts": { "ids": [118038], "label": "Die by the Sword", "spec": "Arms Warrior", "kind": "personal", "cd": 90000 },
+    "sref": { "ids": [23920], "label": "Spell Reflection", "spec": "Arms Warrior", "kind": "personal", "cd": 45000 },
+    "cloak":{ "ids": [31224], "label": "Cloak of Shadows", "spec": "Subtlety Rogue", "kind": "personal", "cd": 120000 },
+    "evade":{ "ids": [5277], "label": "Evasion", "spec": "Subtlety Rogue", "kind": "physical", "cd": 120000 },
+    "dpal": { "ids": [498], "label": "Divine Protection", "spec": "Holy Paladin", "kind": "personal", "cd": 120000 },
+    "bosac":{ "ids": [6940], "label": "Blessing of Sacrifice", "spec": "Holy Paladin", "kind": "external", "cd": 120000 },
+    "am":   { "ids": [31821], "label": "Aura Mastery", "spec": "Holy Paladin", "kind": "raid-save", "cd": 180000 },
+    "rally":{ "ids": [97462], "label": "Rallying Cry", "spec": "Arms Warrior", "kind": "raid-save", "cd": 150000 }
+  },
+  "danger": {
+    "axes": { "ids": [1214641, 1214637, 1214647, 1214663], "label": "Axe Toss", "tag": "axes" },
+    "bosses": { "ids": [], "label": "Босс-касты", "tag": "boss", "byNames": ["Kystia Manaheart", "Zaen Bladesorrow", "Xathuux the Annihilator", "Lithiel Cinderfury"] }
+  },
+  "waveGapMs": 6000,
+  "defLeadMs": 12000,
+  "defFollowMs": 15000,
+  "pullGapMs": 8000,
+  "blBranches": {
+    "canonical": ["B1", "B3", "B4"],
+    "t1": ["T1", "B2", "B3", "B4"]
+  }
+}

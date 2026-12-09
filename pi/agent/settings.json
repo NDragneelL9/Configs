@@ -3,7 +3,7 @@
   "theme": "ayu-dark",
   "quietStartup": "header",
   "defaultProvider": "zai",
-  "defaultModel": "glm-5.3",
+  "defaultModel": "glm-5.4",
   "packages": [
     {
       "source": "npm:pi-subagents",
