@@ -17,9 +17,9 @@ AGENTS_SRC="$HOME/.agents"
 PI_STATE_KEYS='lastChangelogVersion|radiusIntroShown'
 
 # norm_settings <файл> — печатает settings.json без служебных ключей (и без висячей
-# запятой, если ключ был последним в объекте)
+# запятой, если ключ был последним в объекте); конец файла нормализован в один \n
 norm_settings() {
-  sed -E "/\"($PI_STATE_KEYS)\"[[:space:]]*:/d" "$1" | sed -E -e ':a' -e 'N' -e '$!ba' -e 's/,\n}/\n}/g'
+  sed -E "/\"($PI_STATE_KEYS)\"[[:space:]]*:/d" "$1" | sed -E -e ':a' -e 'N' -e '$!ba' -e 's/,\n}/\n}/g' -e 's/\n*$/\n/'
 }
 
 if [ ! -d "$AGENT_SRC" ]; then
