@@ -122,13 +122,31 @@ vault_patch {
 
 MCP-сервер `obsidian` настроен в Pi (user-level `~/.pi/agent/mcp.json`), по умолчанию выключен — перед любым сценарием сначала шаг 0. Direct-инструменты: `vault_read`, `vault_write`, `vault_append`, `vault_patch`, `vault_list`, `search_simple`. Остальные (`vault_get_document_map`, `vault_delete`, `vault_move`, `vault_copy`, `search_query`, `command_execute`, `open_file`, `periodic_note_get_path`, `tag_list`) — через codemode.
 
+### Внутри codemode
+
+Вызов `tools.mcp__obsidian__<имя>` возвращает не объект инструмента, а `{ content: [{ type: "text", text }], isError? }`. Разворачивай помощником и работай как с прямым вызовом:
+
+```js
+const call = async (name, args) => {
+  const r = await tools["mcp__obsidian__" + name](args);
+  const raw = r.content[0]?.text ?? "";
+  if (r.isError) throw new Error(raw);
+  try { return JSON.parse(raw); } catch { return raw; } // объект инструмента либо markdown-секция
+};
+const note = await call("vault_read", { path });             // note.content, note.version — как у прямого вызова
+const map = await call("vault_get_document_map", { path });   // map.version, map.headings
+const sec = await call("vault_read", { path, targetType: "heading", target: ["<H1>", "…"], scope: "content" }); // строка
+```
+
+Ошибка инструмента приходит в `isError: true` с текстом в `content[0].text` — исключение не бросается.
+
 ### Обычная заметка
 
 `vault_write { path: "Папка/Имя.md", content: "<markdown>", ifNoneMatch: "*" }` — создать только если не существует. Бинарные расширения (png, pdf, zip, …) `vault_write` отказывает — вложения только через REST `PUT`.
 
 ### Произвольные секции
 
-Цель заголовка = полная цепочка от корня (не последний уровень!): `target: ["DAILY NOTE", "Tuesday, November 10th, 2026", "Tasks"]`. Цепочку бери из `vault_get_document_map { path }` или из текста `vault_read`. Операции: `replace`, `prepend`, `append`, `delete`. `append`/`prepend` вставляют новый блок (отделяется пустой строкой); чтобы продолжить существующий список без отрыва — `within: -1` и настоящий перевод строки в начале content (не экранированный `\n` — см. шаг 3). Дописать в конец файла целиком: `vault_append { path, content }`.
+Цель заголовка = полная цепочка от корня, первым элементом — H1 заметки (не последний уровень!): `target: ["DAILY NOTE", "Tuesday, November 10th, 2026", "Tasks"]`; в заметке с H1 `Temple of Sethraliss (+23)` — `["Temple of Sethraliss (+23)", "Карта дефов"]`. Цепочку бери из `vault_get_document_map { path }` (ключи `headings`) или из текста `vault_read` и копируй дословно. `Target not found: heading` при заголовке, который точно есть, = корня нет в цепочке либо текст угадан — возьми ключ из карты. Операции: `replace`, `prepend`, `append`, `delete`. `append`/`prepend` вставляют новый блок (отделяется пустой строкой); чтобы продолжить существующий список без отрыва — `within: -1` и настоящий перевод строки в начале content (не экранированный `\n` — см. шаг 3). Дописать в конец файла целиком: `vault_append { path, content }`.
 
 ### Frontmatter
 

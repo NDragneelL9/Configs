@@ -12,7 +12,7 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 2. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one.
 
-   Then the environment's own records: `bash D:/GitHub/Configs/pi/backup.sh --check` and `bash D:/GitHub/Configs/sync.sh --check` print the setup changes that never reached the Configs backup — they belong in the findings. Ask the operator for `/subagents-watchdog status` (last warning, cadence): the watchdog leaves no other trace of its week.
+   Then the environment's own records: `bash D:/GitHub/Configs/pi/backup.sh --check` and `bash D:/GitHub/Configs/sync.sh --check` print the setup changes that never reached the Configs backup — they belong in the findings. Read the watchdog yourself with `subagent({ action: "watchdog.status" })` (cadence, model, the current session's last warning). Its findings from the week's other sessions are persisted nowhere — name that gap in the report.
 
 3. Look for candidates for improvement in these categories.
 

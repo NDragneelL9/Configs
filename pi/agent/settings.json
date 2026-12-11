@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.8.0",
+  "lastChangelogVersion": "1.9.1",
   "theme": "ayu-dark",
   "quietStartup": "header",
   "defaultProvider": "zai",
@@ -37,10 +37,10 @@
     "defaultInheritGlobalContext": true,
     "agentOverrides": {
       "reviewer": {
-        "model": "zai/glm-5.3"
+        "model": "zai/glm-5.4"
       },
       "oracle": {
-        "model": "zai/glm-5.3"
+        "model": "zai/glm-5.4"
       },
       "claude-code": {
         "disabled": true
@@ -64,7 +64,7 @@
     "watchdog": {
       "enabled": true,
       "main": {
-        "model": "zai/glm-5.3",
+        "model": "zai/glm-5.4",
         "thinking": "high"
       },
       "scope": {
@@ -92,5 +92,6 @@
   },
   "compaction": {
     "enabled": true
-  }
+  },
+  "radiusIntroShown": true
 }
