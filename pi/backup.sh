@@ -11,6 +11,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENT_SRC="$HOME/.pi/agent"
 AGENTS_SRC="$HOME/.agents"
 
+# Служебные ключи settings.json, которые pi пишет сам (версия changelog, флаги интро):
+# появляются/меняются после каждого обновления pi — это не дрейф конфигурации,
+# при сверке выпадают. Новый ключ сюда, если --check снова покажет ложный дрейф.
+PI_STATE_KEYS='lastChangelogVersion|radiusIntroShown'
+
+# norm_settings <файл> — печатает settings.json без служебных ключей (и без висячей
+# запятой, если ключ был последним в объекте)
+norm_settings() {
+  sed -E "/\"($PI_STATE_KEYS)\"[[:space:]]*:/d" "$1" | sed -E -e ':a' -e 'N' -e '$!ba' -e 's/,\n}/\n}/g'
+}
+
 if [ ! -d "$AGENT_SRC" ]; then
   echo "ERROR: $AGENT_SRC не найден — pi не установлен?" >&2
   exit 1
@@ -80,8 +91,23 @@ check_drift() {
   make_snapshot "$tmp"
 
   if [ -d "$SCRIPT_DIR/agent" ]; then
-    out+="$(diff -r "$tmp/agent" "$SCRIPT_DIR/agent" || true)"
+    # settings.json — отдельно, с нормализацией служебных ключей pi
+    out+="$(diff -r --exclude=settings.json "$tmp/agent" "$SCRIPT_DIR/agent" || true)"
     out+=$'\n'
+    if [ -f "$tmp/agent/settings.json" ] && [ -f "$SCRIPT_DIR/agent/settings.json" ]; then
+      mkdir -p "$tmp/norm"
+      norm_settings "$tmp/agent/settings.json" > "$tmp/norm/live-settings.json"
+      norm_settings "$SCRIPT_DIR/agent/settings.json" > "$tmp/norm/snap-settings.json"
+      if ! cmp -s "$tmp/norm/live-settings.json" "$tmp/norm/snap-settings.json"; then
+        out+="M agent/settings.json"$'\n'
+        out+="$(diff "$tmp/norm/live-settings.json" "$tmp/norm/snap-settings.json" || true)"
+        out+=$'\n'
+      fi
+    elif [ -f "$tmp/agent/settings.json" ]; then
+      out+="+ agent/settings.json"$'\n'
+    elif [ -f "$SCRIPT_DIR/agent/settings.json" ]; then
+      out+="- agent/settings.json"$'\n'
+    fi
   fi
   if [ -d "$SCRIPT_DIR/dotagents" ]; then
     out+="$(diff -r "$tmp/dotagents" "$SCRIPT_DIR/dotagents" || true)"
