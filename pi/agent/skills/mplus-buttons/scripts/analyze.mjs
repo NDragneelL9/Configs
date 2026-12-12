@@ -1,33 +1,58 @@
-// Analyze collected runs: pulls/segments, button matrix, BL branches,
-// defensive-cooldown map anchored to enemy danger-cast waves. Reads runs/*.json,
-// writes analysis.json + prints tables.
-// Usage: node analyze.mjs --dir <dungeon>
+// Analyze collected runs: pulls/segments, note tables (КАРТА КНОПОК + КАРТА ДЕФОВ as markdown;
+// rows/columns come from config.noteRows / config.defGroups), per-run totals, BL, holds, and
+// def coverage per danger-cast wave. Reads runs/*.json, writes analysis.json + prints tables.
+// Table contract: references/method.md §4.
+// Usage: node analyze.mjs --dir <dungeon> [--tables]   (--tables: only the note tables + totals)
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { args, canonIndex, fmtMs, median, readJson, workDir, writeJson } from './lib.mjs';
 
-const dir = workDir(args().dir);
+const opt = args();
+const dir = workDir(opt.dir);
 const cfg = readJson(join(dir, 'config.json'));
+const ONLY_TABLES = !!opt.tables;
 const canon = canonIndex(cfg);
 const WAVE_GAP = cfg.waveGapMs ?? 6000;
 const DEF_LEAD = cfg.defLeadMs ?? 12000;
 const DEF_FOLLOW = cfg.defFollowMs ?? 15000;
+const SLACK = cfg.pressSlackMs ?? 3000;       // a press this close to a pull belongs to it
+const CHAIN_GAP = cfg.chainGapMs ?? 3000;     // pull -> next pull gap that counts as a chain
+const SHOW_SHARE = cfg.defShowShare ?? 0.55;  // a button enters a cell when more than this share of the row's runs press it
 const BOSS = [];
 cfg.bosses.forEach((b, i) => BOSS.push({ ...b, idx: i + 1, re: b.names.map(n => new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')) }));
 const byNameDanger = (cfg.danger?.bosses?.byNames ?? []).map(n => new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
 
 const BTN_KEYS = Object.keys(cfg.buttons ?? {});
 const DEF_KEYS = Object.keys(cfg.defs ?? {});
+const GROUPS = Object.entries(cfg.defGroups ?? {});                       // [id, { name, keys, merged }]
+const cfgNotes = [];                                                     // config complaints, printed after the runs line
+const IN_TABLE = new Set(GROUPS.flatMap(([, g]) => g.keys ?? []));
+const ASIDE_KEYS = DEF_KEYS.filter(k => !IN_TABLE.has(k));                // outside the table, counted in totals
+for (const k of ASIDE_KEYS) if (!(cfg.defIgnore ?? []).includes(k))
+  cfgNotes.push(`  !! defs.${k} нет ни в defGroups, ни в defIgnore — кнопка выпала из таблицы, классифицируйте её`);
+for (const [gid, g] of GROUPS) for (const k of g.keys ?? [])
+  if (!DEF_KEYS.includes(k)) cfgNotes.push(`  !! defGroups.${gid}: ключ ${k} отсутствует в defs`);
+if (!GROUPS.length && DEF_KEYS.length) cfgNotes.push('  !! config.defGroups не задан — у карты дефов нет колонок; пропишите defGroups (method.md §4)');
+const shortOf = k => cfg.defs?.[k]?.short ?? cfg.defs?.[k]?.label ?? k;
+const colOf = k => cfg.buttons?.[k]?.col ?? cfg.buttons?.[k]?.label ?? k;
 const runsDir = join(dir, 'runs');
 const files = readdirSync(runsDir).filter(f => f.endsWith('.json')).map(f => join(runsDir, f));
 const baseCodes = existsSync(join(dir, 'base.json')) ? new Set(readJson(join(dir, 'base.json')).rows.map(r => r.code)) : null;
 const mineCodes = existsSync(join(dir, 'mine.json')) ? new Set(readJson(join(dir, 'mine.json')).map(r => r.code)) : new Set();
 
-const specOf = icon => (cfg.compIcons ?? []).includes(icon) ? icon : null;
+// Comp spec of an actor icon: exact ("Rogue-Subtlety"), or the class-only icon WCL leaves when the
+// spec is unresolved ("Rogue") — resolved when the comp runs a single spec of that class.
+function specOf(icon) {
+  const icons = cfg.compIcons ?? [];
+  if (icons.includes(icon)) return icon;
+  const byClass = icons.filter(i => i.startsWith(`${icon}-`));
+  return byClass.length === 1 ? byClass[0] : null;
+}
 
 // ---------- per-run ----------
 function analyzeRun(d) {
   const nameById = new Map((d.actors ?? []).map(a => [a.id, a]));
+  const abById = new Map((d.abilities ?? []).map(a => [a.gameID, a.name]));
   const players = new Map();
   for (const a of d.actors ?? []) {
     if (a.type === 'Player') players.set(a.id, { id: a.id, name: a.name, icon: a.icon, spec: specOf(a.icon) });
@@ -119,6 +144,25 @@ function analyzeRun(d) {
     }
   }
 
+  // zone of a timestamp = the pull it belongs to. Inside a pull: boss = [start - SLACK, death],
+  // trash = [start - SLACK, end + SLACK]; first match wins. Between pulls: after a boss death the
+  // press goes to the next pack (pack window = previous boss death -> next boss pull), between
+  // packs — to the nearer one.
+  const zoneOf = t => {
+    for (let i = 0; i < pulls.length; i++) {
+      if (t >= pulls[i].start - SLACK && t <= pulls[i].end + (segOf[i].kind === 'boss' ? 0 : SLACK)) return i;
+    }
+    if (!pulls.length) return -1;
+    if (t < pulls[0].start - SLACK) return 0;
+    for (let i = 0; i < pulls.length - 1; i++) {
+      if (t > pulls[i].end && t < pulls[i + 1].start - SLACK) {
+        if (segOf[i].kind === 'boss') return i + 1;
+        return t - pulls[i].end <= pulls[i + 1].start - t ? i : i + 1;
+      }
+    }
+    return pulls.length - 1;
+  };
+
   // waves per pull: danger casts clustered (auto-attacks excluded)
   const dangerCasts = evs.filter(e => e.ty === 'cast' && isDanger(e)
     && e.name !== 'Melee' && e.a !== 1);
@@ -142,14 +186,12 @@ function analyzeRun(d) {
     });
   });
 
-  // map presses/deaths into pulls
-  const inPull = (t, slack = 3000) => {
-    for (let i = 0; i < pulls.length; i++) if (t >= pulls[i].start - slack && t <= pulls[i].end + slack) return i;
-    return -1;
-  };
-  const pressIdx = presses.map(p => ({ ...p, pull: inPull(p.t) }));
+  const pressIdx = presses.map(p => ({ ...p, pull: zoneOf(p.t) }));
   const deaths = evs.filter(e => e.ty === 'death' && isPlayer(e.tg))
-    .map(e => ({ player: players.get(e.tg)?.name ?? e.tg, t: e.t, kb: e.name ?? `id${e.a}`, pull: inPull(e.t) }))
+    .map(e => {
+      const kb = e.name || abById.get(e.a) || '';
+      return { player: players.get(e.tg)?.name ?? e.tg, t: e.t, kb: kb === 'Unknown Ability' ? '' : kb, pull: zoneOf(e.t) };
+    })
     .filter(dd => dd.pull >= 0);
 
   // def press -> wave
@@ -173,7 +215,6 @@ function analyzeRun(d) {
     for (const key of BTN_KEYS) {
       const inSeg = pressIdx.some(p => p.key === key && p.pull === i);
       if (inSeg) continue;
-      const last = pressIdx.filter(p => p.key === key && p.t < pulls[i].start).at(-1);
       const cd = Math.max(...Object.entries(calib).filter(([k]) => k.startsWith(key + '|')).map(([, v]) => v), 45000);
       const specIcon = cfg.buttons[key]?.spec ? iconOfSpec(cfg.buttons[key].spec) : null;
       const owners = [...players.values()].filter(pl => !specIcon || pl.spec === specIcon);
@@ -209,8 +250,9 @@ const runs = files.map(f => readJson(f)).map(analyzeRun);
 const baseRuns = runs.filter(r => !mineCodes.has(r.code) && (!baseCodes || baseCodes.has(r.code)));
 const mineRuns = runs.filter(r => mineCodes.has(r.code));
 console.log(`runs: ${runs.length} (base ${baseRuns.length}, mine ${mineRuns.length})`);
+for (const n of cfgNotes) console.log(n);
 
-// segment universe: label -> {kind, runs:[], startMedian, durMedian}
+// pull-label universe: label -> {kind, runs:[], startMedian, durMedian}
 const segs = {};
 for (const r of baseRuns) {
   for (let i = 0; i < r.pulls.length; i++) {
@@ -223,192 +265,336 @@ for (const r of baseRuns) {
 }
 for (const s of Object.values(segs)) { s.startMed = median(s.starts); s.durMed = median(s.durs); }
 const segOrder = Object.keys(segs).sort((a, b) => (segs[a].startMed ?? 0) - (segs[b].startMed ?? 0));
-
-console.log('\n=== СЕГМЕНТЫ (база): метка | тип | ранов | окно (медиана) | длит.');
-for (const label of segOrder) {
-  const s = segs[label];
-  console.log(`  ${label.padEnd(7)} ${s.kind.padEnd(5)} ${String(s.runs).padStart(3)}  ${fmtMs(s.startMed)} (${fmtMs(s.durMed)})`);
-}
-
-// ---- button matrix ----
-console.log('\n=== КАРТА КНОПОК (база): ×N: медианы | боссы от пулла, паки от старта рана');
-const matrix = {};
-for (const label of segOrder) {
-  const kind = segs[label].kind;
-  const row = {};
-  for (const key of BTN_KEYS) {
-    const counts = [];
-    const kth = {};
-    for (const r of baseRuns) {
-      const idxs = [];
-      for (let i = 0; i < r.pulls.length; i++) if (r.segOf[i].label === label) idxs.push(i);
-      if (!idxs.length) continue;
-      const ps = r.presses.filter(p => p.key === key && idxs.includes(p.pull)).sort((a, b) => a.t - b.t);
-      counts.push(ps.length);
-      ps.forEach((p, k) => {
-        const v = kind === 'boss' ? p.t - r.pulls[p.pull].start : p.t - r.fight.start;
-        (kth[k] ??= []).push(v);
-      });
-    }
-    if (!counts.length) continue;
-    const cmed = median(counts);
-    const kmax = Math.ceil(cmed);
-    const ords = [];
-    for (let k = 0; k < kmax; k++) {
-      const m = median(kth[k]);
-      if (m == null) break;
-      if (ords.length && m <= ords[ords.length - 1]) break;
-      ords.push(m);
-    }
-    const cmin = Math.min(...counts), cmax = Math.max(...counts);
-    row[key] = { n: cmin === cmax ? cmin : `${cmin}–${cmax}`, med: cmed, ords: ords.map(x => Math.round(x)) };
+if (!ONLY_TABLES) {
+  console.log('\n=== СЕГМЕНТЫ (база): метка | тип | ранов | окно (медиана) | длит.');
+  for (const label of segOrder) {
+    const s = segs[label];
+    console.log(`  ${label.padEnd(7)} ${s.kind.padEnd(5)} ${String(s.runs).padStart(3)}  ${fmtMs(s.startMed)} (${fmtMs(s.durMed)})`);
   }
-  matrix[label] = row;
-}
-const BLABEL = { asc: 'Элем(Asc)', ava: 'Вар(Ava)', sb: 'Рога(SB)', inc: 'Гард(Inc)', aw: 'Пал(AW)' };
-for (const label of segOrder) {
-  const cells = BTN_KEYS.map(k => {
-    const c = matrix[label]?.[k];
-    if (!c) return null;
-    return `${BLABEL[k] ?? k}: ×${c.n} ${c.ords.map(fmtMs).join(' / ')}`;
-  }).filter(Boolean);
-  if (cells.length) console.log(`  ${label.padEnd(7)} ${cells.join(' | ')}`);
 }
 
-// ---- holds (кнопка готова на входе в сегмент, но не нажата) ----
-console.log('\n=== ХОЛДЫ (база): сегмент × кнопка = ранов с холдом');
-for (const label of segOrder) {
-  const hh = {};
-  for (const r of baseRuns) for (const h of r.holds) if (h.seg === label) hh[h.key] = (hh[h.key] ?? 0) + 1;
-  const cells = Object.entries(hh).filter(([, n]) => n >= 3).map(([k, n]) => `${BLABEL[k] ?? k}: ${n}/${baseRuns.length}`);
-  if (cells.length) console.log(`  ${label.padEnd(7)} ${cells.join(' | ')}`);
+// ---------- note rows ----------
+// One table row = a set of pull labels. A pattern is an exact tag ("B2", "T1.2") or a block
+// wildcard ("T2.*" = every trash pack between boss 2 and boss 3).
+const labelMatch = (pat, label) => pat.endsWith('.*') ? label.startsWith(pat.slice(0, -1)) : pat === label;
+const BOSS_TAGS = new Set(BOSS.map(b => b.tag));
+const autoRows = segOrder.map(label => ({ id: label, title: label, kind: segs[label].kind, labels: [label] }));
+const hasNoteRows = Array.isArray(cfg.noteRows) && cfg.noteRows.length > 0;
+const rows = (hasNoteRows ? cfg.noteRows : autoRows).map(row => ({ ...row, labels: row.labels ?? [row.id] }));
+if (!hasNoteRows) console.log('  !! config.noteRows не задан — строки таблиц = отдельные метки пуллов; пропишите noteRows (method.md §4)');
+const covered = new Set();
+for (const row of rows) {
+  if (row.kind !== 'boss' && row.kind !== 'trash') console.log(`  !! строка «${row.id}»: kind должен быть boss|trash`);
+  for (const pat of row.labels) {
+    if (row.kind === 'boss' && (pat.endsWith('.*') || !BOSS_TAGS.has(pat))) console.log(`  !! строка «${row.id}» (boss): метка ${pat} — в строке boss только метки боссов`);
+    const hit = segOrder.filter(l => labelMatch(pat, l));
+    if (!hit.length) console.log(`  !! строка «${row.id}»: метка ${pat} не встречается в базе`);
+    hit.forEach(l => covered.add(l));
+  }
+}
+const uncovered = segOrder.filter(l => !covered.has(l));
+if (uncovered.length) console.log(`  метки пуллов вне строк (в таблицы не попадают): ${uncovered.map(l => `${l} (${segs[l].runs})`).join(', ')}`);
+
+const rowPulls = (r, row) => {
+  const out = [];
+  for (let i = 0; i < r.pulls.length; i++) if (row.labels.some(pat => labelMatch(pat, r.segOf[i].label))) out.push(i);
+  return out;
+};
+
+// Row facts over a run set: window (medians), chain into the next pull, pull names, deaths.
+function rowInfo(row, runs) {
+  const starts = [], ends = [], durs = [], names = {}, kbs = {};
+  let withNext = 0, chained = 0, chainTo = null, deaths = 0;
+  for (const r of runs) {
+    const idxs = rowPulls(r, row);
+    if (!idxs.length) continue;
+    const first = r.pulls[idxs[0]], last = r.pulls[idxs.at(-1)];
+    starts.push(first.start - r.fight.start);
+    for (const i of idxs) names[r.pulls[i].name ?? '?'] = (names[r.pulls[i].name ?? '?'] ?? 0) + 1;
+    const ni = idxs.at(-1) + 1;
+    if (r.pulls[ni]) {
+      ends.push(r.pulls[ni].start - r.fight.start);
+      withNext++;
+      if (r.pulls[ni].start - last.end <= CHAIN_GAP) {
+        chained++;
+        const nx = r.segOf[ni];
+        chainTo = nx.kind === 'boss' ? (nx.boss.short ?? nx.boss.label ?? nx.label)
+          : rows.find(R => R !== row && rowPulls(r, R).includes(ni))?.title ?? nx.label;
+      }
+    } else ends.push(last.end - r.fight.start);
+    if (row.kind === 'boss') durs.push(last.end - first.start);
+    for (const dd of r.deaths) if (idxs.includes(dd.pull)) { deaths++; if (dd.kb) kbs[dd.kb] = (kbs[dd.kb] ?? 0) + 1; }
+  }
+  const chain = withNext && chained / withNext >= 0.5 ? { to: chainTo, n: chained, of: withNext } : null;
+  const start = median(starts);
+  let label;
+  if (row.kind === 'boss') label = `**${fmtMs(start)}** ${row.title} (бой ~${fmtMs(median(durs))})`;
+  else label = `**${fmtMs(start)}** ${row.title} (${chain ? `чейн → ${chain.to} ${chain.n}/${chain.of}; ` : ''}до ${fmtMs(median(ends))})`;
+  return { id: row.id, kind: row.kind, labels: row.labels, runs: starts.length, label, chain, deaths,
+    kb: Object.entries(kbs).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`),
+    names: Object.entries(names).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ×${n}`) };
 }
 
-// ---- BL ----
-console.log('\n=== БЛ (база)');
+// Presses of `keys` inside `row`, pooled across owners. N = median presses per run (runs that have
+// the row count, also with 0); times = medians of the k-th press, monotonic prefix up to ceil(N).
+function cellStat(runs, row, keys) {
+  const counts = [], kth = [];
+  let runsIn = 0, nz = 0;
+  for (const r of runs) {
+    const idxs = rowPulls(r, row);
+    if (!idxs.length) continue;
+    runsIn++;
+    const t0 = row.kind === 'boss' ? r.pulls[idxs[0]].start : r.fight.start;
+    const ps = r.presses.filter(p => keys.includes(p.key) && idxs.includes(p.pull)).sort((a, b) => a.t - b.t);
+    counts.push(ps.length);
+    if (ps.length) nz++;
+    ps.forEach((p, k) => (kth[k] ??= []).push(p.t - t0));
+  }
+  const med = runsIn ? median(counts) : null;
+  const ords = [];
+  for (let k = 0; k < Math.ceil(med ?? 0); k++) {
+    const m = median(kth[k]);
+    if (m == null || (ords.length && m <= ords.at(-1))) break;
+    ords.push(Math.round(m));
+  }
+  return { runsIn, nz, med, min: runsIn ? Math.min(...counts) : null, max: runsIn ? Math.max(...counts) : null, ords };
+}
+
+const fmtCount = med => Math.floor(med) === Math.ceil(med) ? String(med) : `${Math.floor(med)}–${Math.ceil(med)}`;
+const fmtCell = (name, st) => st.med < 1 ? null
+  : `${name ? name + ' ' : ''}${fmtCount(st.med)} (${st.ords.length ? st.ords.map(t => fmtMs(Math.max(0, t))).join('/') : '—'})`;
+const passes = st => st.nz > SHOW_SHARE * st.runsIn;
+
+// Table cells: a button/def enters a cell when more than SHOW_SHARE of the row's runs press it.
+function buttonCells(runs, row) {
+  const cells = {};
+  for (const key of BTN_KEYS) {
+    const st = cellStat(runs, row, [key]);
+    if (passes(st)) cells[key] = st;
+  }
+  return cells;
+}
+// A merged column pools its keys into one count without names; otherwise every key that passes
+// the share threshold is listed as "<short> N (times)".
+function defCells(runs, row) {
+  const cells = {};
+  for (const [gid, g] of GROUPS) {
+    if (g.merged) {
+      const st = cellStat(runs, row, g.keys);
+      if (passes(st)) cells[gid] = st;
+    } else {
+      const parts = g.keys.map(key => ({ key, ...cellStat(runs, row, [key]) })).filter(passes);
+      if (parts.length) cells[gid] = { parts };
+    }
+  }
+  return cells;
+}
+function buildTables(runs, rows, info) {
+  return rows.map((row, i) => ({ ...info[i], buttons: buttonCells(runs, row), defs: defCells(runs, row) }));
+}
+const mdTable = (header, body) => [`| ${header.join(' | ')} |`, `| ${header.map(() => '---').join(' | ')} |`, ...body.map(c => `| ${c.join(' | ')} |`)].join('\n');
+const BTN_HEAD = ['Сегмент', ...BTN_KEYS.map(colOf)];
+const DEF_HEAD = ['Сегмент', ...GROUPS.map(([, g]) => g.name ?? gid)];
+const mdButtons = table => mdTable(BTN_HEAD, table.map(r => [r.label, ...BTN_KEYS.map(k => (r.buttons[k] && fmtCell('', r.buttons[k])) || '—')]));
+const mdDefs = table => mdTable(DEF_HEAD, table.map(r => [r.label, ...GROUPS.map(([gid, g]) => {
+  const c = r.defs[gid];
+  if (!c) return '—';
+  return g.merged ? fmtCell('', c) : c.parts.map(p => fmtCell(shortOf(p.key), p)).join(' · ');
+})]));
+const LEGEND = 'Клетка: N — медиана нажатий за сегмент (a–b = медиана x.5), в скобках — медианы времени k-го нажатия; боссы — от пулла, паки — таймер ключа.';
+
+const rowInfoBase = rows.map(row => rowInfo(row, baseRuns));
+for (const info of rowInfoBase) if (info.runs < baseRuns.length * 0.5)
+  console.log(`  !! строка «${info.id}» есть меньше чем в половине ранов базы (${info.runs}/${baseRuns.length}) — слейте с соседней или уберите`);
+const baseTable = buildTables(baseRuns, rows, rowInfoBase);
+const mineTable = mineRuns.length ? buildTables(mineRuns, rows, rowInfoBase) : null;
+
+if (!ONLY_TABLES) {
+  console.log('\n=== СТРОКИ ТАБЛИЦ (база): id | метки | ранов | чейн | смерти | пуллы');
+  if (baseTable.some(r => r.deaths)) console.log('  (чем убило: в events смерти приходят с ability 0 — killingBlow даёт только table Deaths в discover.mjs)');
+  baseTable.forEach(r => {
+    console.log(`  ${r.id.padEnd(5)} ${r.labels.join('+').padEnd(16)} ${String(r.runs).padStart(2)}/${baseRuns.length}  ${r.chain ? `чейн → ${r.chain.to} ${r.chain.n}/${r.chain.of}  ` : ''}${r.deaths ? `смерти ${r.deaths}${r.kb.length ? ` (${r.kb.join(', ')})` : ''}  ` : ''}`);
+    console.log(`        пуллы: ${r.names.join(' · ')}`);
+  });
+}
+
+console.log(`\n=== КАРТА КНОПОК — таблица для заметки (база, ${baseRuns.length} ранов)`);
+console.log(mdButtons(baseTable));
+if (GROUPS.length) {
+  console.log(`\n=== КАРТА ДЕФОВ — таблица для заметки (база, ${baseRuns.length} ранов; порог — кнопку жмут >${Math.round(SHOW_SHARE * 100)}% ранов строки, в обеих таблицах)`);
+  console.log(mdDefs(baseTable));
+}
+console.log(`\n${LEGEND}`);
+
+// ---- totals per run: base | mine ----
+const SPEC_SHORT = { 'Guardian Druid': 'гард', 'Holy Paladin': 'хпал', 'Elemental Shaman': 'шам', 'Arms Warrior': 'вар', 'Subtlety Rogue': 'рог' };
+const perRunMed = (runs, keys) => Object.fromEntries(keys.map(k => [k, median(runs.map(r => r.presses.filter(p => p.key === k).length))]));
+// merged column per spec ("на юзера"): median over runs of the presses of that spec's keys
+const perSpecMed = (runs, keys) => {
+  const bySpec = {};
+  for (const k of keys) (bySpec[cfg.defs?.[k]?.spec ?? '?'] ??= []).push(k);
+  return Object.entries(bySpec).map(([spec, ks]) =>
+    `${SPEC_SHORT[spec] ?? spec} ${median(runs.map(r => r.presses.filter(p => ks.includes(p.key)).length))}`).join(' / ');
+};
+{
+  const tb = perRunMed(baseRuns, [...BTN_KEYS, ...DEF_KEYS]);
+  const tm = mineRuns.length ? perRunMed(mineRuns, [...BTN_KEYS, ...DEF_KEYS]) : null;
+  const pair = k => `${shortOf(k)} ${tb[k]}${tm ? ` | ${tm[k]}` : ''}`;
+  const line = keys => keys.map(pair).join(' · ');
+  console.log(`\n=== ИТОГО ЗА РАН (медианы нажатий): база ${baseRuns.length}${mineRuns.length ? ` | мои ${mineRuns.length}` : ''}`);
+  console.log(`  Кнопки: ${BTN_KEYS.map(k => `${colOf(k)} ${tb[k]}${tm ? ` | ${tm[k]}` : ''}`).join(' · ')}`);
+  for (const [gid, g] of GROUPS) {
+    const head = g.name ?? gid;
+    const per = g.merged ? ` — на юзера: ${perSpecMed(baseRuns, g.keys)}${mineRuns.length ? ` | мои: ${perSpecMed(mineRuns, g.keys)}` : ''}` : '';
+    console.log(`  ${head}: ${line(g.keys)}${per}`);
+  }
+  if (ASIDE_KEYS.length) console.log(`  Вне матрицы: ${line(ASIDE_KEYS)}`);
+}
+
+if (mineTable) {
+  console.log(`\n=== ТЕ ЖЕ ТАБЛИЦЫ, МОИ РАНЫ (${mineRuns.length}; строки и окна — от базы)`);
+  console.log(mdButtons(mineTable));
+  if (GROUPS.length) {
+    console.log();
+    console.log(mdDefs(mineTable));
+  }
+}
+
+// ---- BL per segment + def coverage per danger wave: always computed (analysis.json), printed in full mode ----
 const blCount = {};
 for (const r of baseRuns) blCount[r.bl.length] = (blCount[r.bl.length] ?? 0) + 1;
-console.log(`  кастов за ран: ${JSON.stringify(blCount)}`);
 const blSeg = {};
-for (const r of baseRuns) for (const b of r.bl) {
-  const t = fmtMs(b.t - r.fight.start);
-  (blSeg[b.seg] ??= []).push({ t, sync: b.sync });
-}
-for (const [seg, list] of Object.entries(blSeg)) {
-  const syncs = {};
-  for (const l of list) for (const s of l.sync) syncs[s] = (syncs[s] ?? 0) + 1;
-  console.log(`  BL@${seg}: ${list.length}/${baseRuns.length} ранов, мед=${list.map(l => l.t).sort()[Math.floor(list.length / 2)]}, синк: ${JSON.stringify(syncs)}`);
-}
-if (cfg.blBranches) {
-  for (const [name, pattern] of Object.entries(cfg.blBranches)) {
-    const hits = baseRuns.filter(r => {
-      const seq = r.bl.map(b => b.seg.split('.')[0]);
-      return pattern.every(p => seq.includes(p));
-    }).length;
-    console.log(`  ветка ${name} (${pattern.join('→')}): ${hits}/${baseRuns.length}`);
-  }
-}
-
-// ---- defs: waves map ----
-console.log('\n=== КАРТА ДЕФОВ (база): волны danger-кастов -> покрытие дефами');
-const defMap = {};
-for (const label of segOrder) {
-  const perRun = baseRuns.map(r => {
-    const idxs = [];
-    for (let i = 0; i < r.pulls.length; i++) if (r.segOf[i].label === label) idxs.push(i);
-    const waves = idxs.flatMap(i => r.pullWaves[i]);
-    const defs = r.defPresses.filter(p => idxs.includes(p.pull));
-    return { waves, defs, code: r.code, fightStart: r.fight.start };
-  }).filter(x => x.waves.length);
-  if (!perRun.length) continue;
-  const waveCounts = perRun.map(x => x.waves.length);
-  const rec = { label, kind: segs[label].kind, runs: perRun.length, wavesMed: median(waveCounts) };
-  const wmax = Math.ceil(rec.wavesMed);
-  rec.waves = [];
-  for (let k = 0; k < wmax; k++) {
-    const have = perRun.filter(x => x.waves.length > k);
-    const times = have.map(x => x.waves[k].start - x.fightStart);
-    const comp = {};
-    for (const x of have) for (const [n, c] of Object.entries(x.waves[k].comp)) comp[n] = (comp[n] ?? 0) + c;
-    const defs = {};
-    let naked = 0;
-    for (const x of have) {
-      const inWave = x.defs.filter(p => p.wave === x.waves[k]);
-      if (!inWave.length) naked++;
-      for (const p of inWave) {
-        const key = p.key;
-        (defs[key] ??= { runs: 0, offs: [], players: {} });
-        defs[key].offs.push(p.off);
-        defs[key].players[p.player] = (defs[key].players[p.player] ?? 0) + 1;
+for (const r of baseRuns) for (const b of r.bl) (blSeg[b.seg] ??= []).push({ t: fmtMs(b.t - r.fight.start), sync: b.sync });
+function buildDefMap() {
+  const defMap = {};
+  for (const label of segOrder) {
+    const perRun = baseRuns.map(r => {
+      const idxs = [];
+      for (let i = 0; i < r.pulls.length; i++) if (r.segOf[i].label === label) idxs.push(i);
+      return { waves: idxs.flatMap(i => r.pullWaves[i]), defs: r.defPresses.filter(p => idxs.includes(p.pull)), fightStart: r.fight.start };
+    }).filter(x => x.waves.length);
+    if (!perRun.length) continue;
+    const rec = { label, kind: segs[label].kind, runs: perRun.length, wavesMed: median(perRun.map(x => x.waves.length)) };
+    rec.waves = [];
+    for (let k = 0; k < Math.ceil(rec.wavesMed); k++) {
+      const have = perRun.filter(x => x.waves.length > k);
+      const comp = {};
+      for (const x of have) for (const [n, c] of Object.entries(x.waves[k].comp)) comp[n] = (comp[n] ?? 0) + c;
+      const defs = {};
+      let naked = 0;
+      for (const x of have) {
+        const inWave = x.defs.filter(p => p.wave === x.waves[k]);
+        if (!inWave.length) naked++;
+        for (const p of inWave) {
+          const d = (defs[p.key] ??= { offs: [], players: {} });
+          d.offs.push(p.off);
+          d.players[p.player] = (d.players[p.player] ?? 0) + 1;
+        }
       }
+      for (const d of Object.values(defs)) { d.runs = Object.keys(d.players).length; d.medOff = median(d.offs); delete d.offs; }
+      rec.waves.push({ k: k + 1, runs: have.length, timeMed: median(have.map(x => x.waves[k].start - x.fightStart)), comp, naked, defs });
     }
-    for (const d of Object.values(defs)) { d.runs = Object.keys(d.players).length; d.medOff = median(d.offs); delete d.offs; }
-    rec.waves.push({
-      k: k + 1, runs: have.length, timeMed: median(times), comp,
-      naked, defs,
-    });
+    rec.totalDefPresses = perRun.reduce((a, x) => a + x.defs.length, 0);
+    rec.offWave = perRun.reduce((a, x) => a + x.defs.filter(p => !p.wave).length, 0);
+    rec.deaths = baseRuns.flatMap(r => r.deaths.filter(dd => dd.pull >= 0 && r.segOf[dd.pull].label === label)).map(dd => dd.player);
+    defMap[label] = rec;
   }
-  rec.totalDefPresses = perRun.reduce((a, x) => a + x.defs.length, 0);
-  rec.offWave = perRun.reduce((a, x) => a + x.defs.filter(p => !p.wave).length, 0);
-  const deaths = baseRuns.flatMap(r => r.deaths.filter(dd => {
-    const i = dd.pull;
-    return i >= 0 && r.segOf[i].label === label;
-  }));
-  rec.deaths = deaths.map(dd => `${dd.player}<-${dd.kb}`);
-  defMap[label] = rec;
+  return defMap;
 }
-for (const rec of Object.values(defMap)) {
-  console.log(`  [${rec.label}] ${rec.kind}, ранов=${rec.runs}, волн мед=${rec.wavesMed}, всего нажатий дефов=${rec.totalDefPresses}, мимо волн=${rec.offWave}`);
-  for (const w of rec.waves) {
-    const ds = Object.entries(w.defs).map(([k, d]) =>
-      `${cfg.defs?.[k]?.label ?? k}: ${d.runs}/${w.runs} ранов, offset ${Math.round((d.medOff ?? 0) / 1000)}s`).join('; ');
-    const compStr = Object.entries(w.comp)
-      .map(([n, c]) => [n, Math.round(c / w.runs)])
-      .filter(([, c]) => c > 0)
-      .map(([n, c]) => `${n}×${c}`).join(', ');
-    console.log(`    волна ${w.k}: ${fmtMs(w.timeMed)} (${compStr || '—'}) naked=${w.naked}/${w.runs}${ds ? ' | ' + ds : ''}`);
+const defMap = buildDefMap();
+
+if (!ONLY_TABLES) {
+  // ---- holds (кнопка готова на входе в сегмент, но не нажата) ----
+  console.log('\n=== ХОЛДЫ (база): сегмент × кнопка = ранов с холдом');
+  for (const label of segOrder) {
+    const hh = {};
+    for (const r of baseRuns) for (const h of r.holds) if (h.seg === label) hh[h.key] = (hh[h.key] ?? 0) + 1;
+    const cells = Object.entries(hh).filter(([, n]) => n >= 3).map(([k, n]) => `${colOf(k)}: ${n}/${baseRuns.length}`);
+    if (cells.length) console.log(`  ${label.padEnd(7)} ${cells.join(' | ')}`);
   }
-  if (rec.deaths.length) console.log(`    смерти: ${rec.deaths.join(', ')}`);
+
+  // ---- BL ----
+  console.log('\n=== БЛ (база)');
+  console.log(`  кастов за ран: ${JSON.stringify(blCount)}`);
+  for (const [seg, list] of Object.entries(blSeg)) {
+    const syncs = {};
+    for (const l of list) for (const s of l.sync) syncs[s] = (syncs[s] ?? 0) + 1;
+    const mid = list.map(l => l.t).sort()[Math.floor(list.length / 2)];
+    console.log(`  BL@${seg}: ${list.length}/${baseRuns.length} ранов, мед=${mid}, синк: ${JSON.stringify(syncs)}`);
+  }
+  if (cfg.blBranches) {
+    for (const [name, pattern] of Object.entries(cfg.blBranches)) {
+      const hits = baseRuns.filter(r => {
+        const seq = r.bl.map(b => b.seg.split('.')[0]);
+        return pattern.every(p => seq.includes(p));
+      }).length;
+      console.log(`  ветка ${name} (${pattern.join('→')}): ${hits}/${baseRuns.length}`);
+    }
+  }
+
+  // ---- defs per wave (diagnostics for the note text) ----
+  console.log('\n=== ДЕФЫ ПО ВОЛНАМ (база): волны danger-кастов -> покрытие дефами');
+  for (const rec of Object.values(defMap)) {
+    console.log(`  [${rec.label}] ${rec.kind}, ранов=${rec.runs}, волн мед=${rec.wavesMed}, всего нажатий дефов=${rec.totalDefPresses}, мимо волн=${rec.offWave}`);
+    for (const w of rec.waves) {
+      const ds = Object.entries(w.defs).map(([k, d]) =>
+        `${cfg.defs?.[k]?.label ?? k}: ${d.runs}/${w.runs} ранов, offset ${Math.round((d.medOff ?? 0) / 1000)}s`).join('; ');
+      const compStr = Object.entries(w.comp)
+        .map(([n, c]) => [n, Math.round(c / w.runs)])
+        .filter(([, c]) => c > 0)
+        .map(([n, c]) => `${n}×${c}`).join(', ');
+      console.log(`    волна ${w.k}: ${fmtMs(w.timeMed)} (${compStr || '—'}) naked=${w.naked}/${w.runs}${ds ? ' | ' + ds : ''}`);
+    }
+    if (rec.deaths.length) console.log(`    смерти: ${rec.deaths.length} (${rec.deaths.join(', ')})`);
+  }
+
+  // ---- dead buttons ----
+  console.log('\n=== МЁРТВЫЕ КНОПКИ (база): дефы, не жмущиеся ни в одной волне');
+  for (const key of DEF_KEYS) {
+    const total = baseRuns.reduce((a, r) => a + r.defPresses.filter(p => p.key === key).length, 0);
+    const inWave = baseRuns.reduce((a, r) => a + r.defPresses.filter(p => p.key === key && p.wave).length, 0);
+    if (total === 0) console.log(`  ${cfg.defs[key].label}: 0 нажатий за всю базу`);
+    else if (inWave === 0) console.log(`  ${cfg.defs[key].label}: ${total} нажатий, все мимо волн`);
+  }
+
+  // ---- mine, per run ----
+  console.log('\n=== МОИ РАНЫ (по одному)');
+  for (const r of mineRuns) {
+    const dur = fmtMs((r.fight.end - r.fight.start));
+    console.log(`  ${r.code} ${dur} БЛ=${r.bl.map(b => `${b.seg}@${fmtMs(b.t - r.fight.start)}`).join(',') || '—'}`);
+    for (let i = 0; i < r.pulls.length; i++) {
+      const label = r.segOf[i].label;
+      const waves = r.pullWaves[i];
+      const defs = r.defPresses.filter(p => p.pull === i);
+      const btns = r.presses.filter(p => p.kind === 'button' && p.pull === i).map(p => p.key).join(',') || '—';
+      if (!waves.length && !defs.length && btns === '—') continue;
+      const wstr = waves.map(w => {
+        const dw = defs.filter(p => p.wave === w);
+        const inner = dw.length
+          ? dw.map(p => `${cfg.defs?.[p.key]?.label ?? p.key}@${Math.round(p.off / 1000)}s`).join(',')
+          : 'ГОЛАЯ';
+        const compStr = Object.entries(w.comp).map(([n, c]) => `${n}×${c}`).join('+');
+        return `${fmtMs(w.start - r.fight.start)}[${compStr}]{${inner}}`;
+      }).join(' ');
+      console.log(`    ${label.padEnd(7)} кнопки=${btns} волны: ${wstr || '—'}${defs.filter(p => !p.wave).length ? ` (мимо волн: ${defs.filter(p => !p.wave).length})` : ''}`);
+    }
+    const dth = r.deaths.map(dd => `${fmtMs(dd.t - r.fight.start)} ${dd.player}${dd.kb ? `<-${dd.kb}` : ''}`);
+    if (dth.length) console.log(`    смерти: ${dth.join(', ')}`);
+  }
 }
 
-// ---- dead buttons ----
-console.log('\n=== МЁРТВЫЕ КНОПКИ (база): дефы, не жмущиеся ни в одной волне');
-for (const key of DEF_KEYS) {
-  const total = baseRuns.reduce((a, r) => a + r.defPresses.filter(p => p.key === key).length, 0);
-  const inWave = baseRuns.reduce((a, r) => a + r.defPresses.filter(p => p.key === key && p.wave).length, 0);
-  if (total === 0) console.log(`  ${cfg.defs[key].label}: 0 нажатий за всю базу`);
-  else if (inWave === 0) console.log(`  ${cfg.defs[key].label}: ${total} нажатий, все мимо волн`);
-}
-
-// ---- mine ----
-console.log('\n=== МОИ РАНЫ');
-for (const r of mineRuns) {
-  const dur = fmtMs((r.fight.end - r.fight.start));
-  console.log(`  ${r.code} ${dur} БЛ=${r.bl.map(b => `${b.seg}@${fmtMs(b.t - r.fight.start)}`).join(',') || '—'}`);
-  for (let i = 0; i < r.pulls.length; i++) {
-    const label = r.segOf[i].label;
-    const waves = r.pullWaves[i];
-    const defs = r.defPresses.filter(p => p.pull === i);
-    const btns = r.presses.filter(p => p.kind === 'button' && p.pull === i).map(p => p.key).join(',') || '—';
-    if (!waves.length && !defs.length && btns === '—') continue;
-    const wstr = waves.map(w => {
-      const dw = defs.filter(p => p.wave === w);
-      const inner = dw.length
-        ? dw.map(p => `${cfg.defs?.[p.key]?.label ?? p.key}@${Math.round(p.off / 1000)}s`).join(',')
-        : 'ГОЛАЯ';
-      const compStr = Object.entries(w.comp).map(([n, c]) => `${n}×${c}`).join('+');
-      return `${fmtMs(w.start - r.fight.start)}[${compStr}]{${inner}}`;
-    }).join(' ');
-    console.log(`    ${label.padEnd(7)} кнопки=${btns} волны: ${wstr || '—'}${defs.filter(p => !p.wave).length ? ` (мимо волн: ${defs.filter(p => !p.wave).length})` : ''}`);
-  }
-  const dth = r.deaths.map(dd => `${fmtMs(dd.t - r.fight.start)} ${dd.player}<-${dd.kb}`);
-  if (dth.length) console.log(`    смерти: ${dth.join(', ')}`);
-}
+const packTable = t => t.map(r => ({ id: r.id, label: r.label, runs: r.runs, deaths: r.deaths,
+  buttons: r.buttons, defs: Object.fromEntries(Object.entries(r.defs).map(([gid, c]) => [gid, c.parts ?? c])) }));
+// per-label button map (same statistics, one label per row) — for drilling into a single pack
+const matrix = Object.fromEntries(buildTables(baseRuns, autoRows, autoRows.map(row => rowInfo(row, baseRuns)))
+  .map(r => [r.id, r.buttons]));
 
 writeJson(join(dir, 'analysis.json'), {
   generated: new Date().toISOString(),
   segs: Object.fromEntries(segOrder.map(l => [l, segs[l]])),
-  matrix, blSeg, defMap,
+  matrix, note: { rows: rows.map(r => ({ id: r.id, kind: r.kind, labels: r.labels })), buttons: packTable(baseTable), defs: packTable(baseTable),
+    buttonsMine: mineTable && packTable(mineTable), defsMine: mineTable && packTable(mineTable) },
+  blSeg, defMap,
   runs: runs.map(r => ({
     code: r.code, mine: mineCodes.has(r.code), fight: r.fight,
     pulls: r.pulls.map((p, i) => ({ label: r.segOf[i].label, name: p.name, start: p.start - r.fight.start, end: p.end - r.fight.start })),
