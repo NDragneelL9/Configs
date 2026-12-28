@@ -45,14 +45,14 @@ if ($existing) {
   }
 } else {
   $action  = New-ScheduledTaskAction -Execute $liveBat
-  # Триггер "При входе", а не "Ежедневно в 10:15": GUI-приложениям нужна сессия
+  # Триггер "При входе", а не "Ежедневно в 10:00": GUI-приложениям нужна сессия
   # пользователя; временной триггер без вошедшего не срабатывает и не догоняет.
   # Галку "Будить компьютер" не ставить: из S5 будит только UEFI RTC.
   # Если -User не примет имя (учётка Microsoft) — убери -User (сработает на любой вход).
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
   $trigger.Delay = 'PT30S'   # дать рабочему столу подняться
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
-    -Description 'Автозапуск приложений после входа (ПК будит RTC в UEFI в 10:15). Guard 10:15-11:00, в конце блокировка рабочей станции.' | Out-Null
+    -Description 'Автозапуск приложений после входа (ПК будит RTC в UEFI в 10:00). Guard 10:00-11:00, только будни; сб/вс — без приложений, RTC-бут гасится (блокировка + shutdown /s /t 0).' | Out-Null
   "registered: задача `"$taskName`" (триггер: вход, задержка 30 с)"
 }
 
@@ -76,9 +76,11 @@ if ($q -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') {
 
 ""
 "Готово. Осталось вручную (машинно-зависимое) — детали в pc-autostart/README.md:"
-"1. BIOS (Settings -> Platform Power): Wake on RTC = Enabled (Date 0, 10:15),"
+"1. BIOS (Settings -> Platform Power): Wake on RTC = Enabled (Date 0, 10:00 — то же время,"
+"   что RTC_TIME в шапке morning.bat),"
 "   ErP = Disabled, Restore AC Power Loss = Power Off, Wake on LAN / Power On By PCI-E = Disabled."
 "2. Автологон (вариант B): DevicePasswordLessBuildVersion = 0 (см. README), затем"
 "   netplwiz -> снять галку -> ввести ПАРОЛЬ (не PIN). Пароль в репо не хранится."
 "3. Тест: будильник BIOS на +5 минут -> Завершение работы -> ПК включился сам."
 "   Утром: приложения открылись; Get-ScheduledTaskInfo 'Morning apps' -> LastTaskResult = 0."
+"   В сб/вс RTC-бут гасится сам (~10:01, User32 1074 в System) — см. README, раздел Грабли."
