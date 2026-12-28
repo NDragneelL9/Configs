@@ -27,7 +27,8 @@ bash C:/Users/JohnDoe_it/.pi/agent/skills/obsidian-notes/scripts/launch.sh
 2. Проверь в codemode, что MCP-сервер включён:
 
 ```js
-const found = await searchTools("vault", { namespace: "mcp__obsidian" });
+// limit: 1 — проверка наличия, а не выгрузка описаний всех инструментов (≈ 8 КБ контекста)
+const found = await searchTools("vault_read", { namespace: "mcp__obsidian", limit: 1 });
 ```
 
 - Нашлись инструменты (`vault_read`, `vault_patch`, …) → всё готово, продолжай.
@@ -139,6 +140,8 @@ const sec = await call("vault_read", { path, targetType: "heading", target: ["<H
 ```
 
 Ошибка инструмента приходит в `isError: true` с текстом в `content[0].text` — исключение не бросается.
+
+Инструменты появляются в `tools` только после `searchTools` (шаг 0.2) и пропадают после компакции контекста. `TypeError: tools.mcp__obsidian__… is not a function` — повторить `searchTools` шага 0.2 и вызвать заново; в `codemode` без него динамический вызов `tools["mcp__obsidian__" + name]` падает так же.
 
 ### Обычная заметка
 

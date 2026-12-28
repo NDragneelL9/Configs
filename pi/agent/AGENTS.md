@@ -14,11 +14,11 @@ A move/delete sweep over files outside working repos (Start Menu, ProgramData, s
 
 Defaults are pinned in `~/.pi/agent/settings.json` (`subagents.defaultModel` = `zai/glm-5.3-flash`, flagship for `reviewer`/`oracle`). Leave `model` unset in `subagent` calls; a per-run override is a conscious exception (a heavy task handed to a worker → flagship). Screenshots and images go to `glm-5.4` only, so a subagent that has to look at one runs with `model: zai/glm-5.4` (see the chrome-devtools-mcp skill).
 
-Every worker brief ends with the **stuck rule**: the same command failing twice with the same error → stop, report the error verbatim, return the partial result. Without it a worker loops until the 30-minute timeout (precedent: 2026-11-23, $0.41 and 88 bytes of output).
+Every worker brief ends with the **stuck rule**: the same command failing twice with the same error → stop, report the error verbatim, return the partial result. Without it a worker loops until the 30-minute timeout (precedent: 2026-11-23, $0.41 and 88 bytes of output). The rule holds for the main session too: a second identical failure (a failed `edit`, a rejected patch) → stop, re-read the range, change approach — a third attempt with the same script is the loop (precedent: 2026-12-28 retro, 45 rewrites of one patch script in a session).
 
 ## Node (fnm)
 
-Node versions are managed by fnm; a repo pins its version in `.nvmrc`. Before running `npm`/`node`/`npx` in a repo, run `eval "$(fnm env)" && fnm use` (fnm reads `.nvmrc` from the current directory).
+Before `npm`/`node`/`npx` in a repo: `eval "$(fnm env)" && fnm use` — it reads the repo's `.nvmrc`.
 
 ## Obsidian (vault D:\Z\ObVault)
 
@@ -31,6 +31,7 @@ Bash hands every command to Windows programs through MSYS2, which rewrites backs
 - **Paths in bash**: forward slashes — `C:/Users/...` or `/c/Users/...`, quoted when they contain spaces (`"C:/Program Files/Git/bin/bash.exe"`). Temp files go to `~/tmp/<name>` — `/tmp` exists for bash only; node and PowerShell see `C:\Users\…\AppData\Local\Temp` there instead.
 - **PowerShell**: `write` a `.ps1`, then run `pwsh -NoProfile -ExecutionPolicy Bypass -File <path>` — pwsh 7 reads BOM-less UTF-8, Cyrillic included. Inline `-Command "…"` only when the text has no `$`: bash expands `$_`, `$env:` and friends before PowerShell sees them.
 - **Scripts containing `\`, `$`, `{}`, `(`** — `node -e`, `sed`, `awk`, heredocs, escaped JSON — go into a file via `write`, run as `node <file>` / `bash <file>`.
+- **Arguments starting with `-`** (a session-dir path like `--C--Users…`) are read as options: prefix with `./` or put them after `--`.
 - `read`/`edit`/`write` and MCP tools take plain `C:\...` paths; only what runs inside bash is rewritten.
 
 ## Git worktrees
